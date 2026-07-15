@@ -1,0 +1,14 @@
+.Board .list-group-item {
+  background: #1f2a33;
+  color: #f2f4f5;
+  border-color: #31404c;
+}
+
+.Board .meta {
+  margin-top: 0.35rem;
+}
+
+.Board label {
+  color: #d6dde3;
+  font-size: 0.85rem;
+}

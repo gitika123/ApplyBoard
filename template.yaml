@@ -1,0 +1,393 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: ApplyBoard — serverless job-application tracker (Cognito, API Gateway, Lambda, DynamoDB, Amplify)
+
+Globals:
+  Function:
+    Runtime: nodejs18.x
+    Timeout: 30
+    Tracing: Active
+    MemorySize: 512
+    Tags:
+      Application: ApplyBoard
+  Api:
+    Auth:
+      UsagePlan:
+        UsagePlanName: ApplyBoardDailyPlan
+        CreateUsagePlan: PER_API
+        Description: Soft quota for demo traffic
+        Quota:
+          Limit: 5000
+          Period: DAY
+        Throttle:
+          BurstLimit: 100
+          RateLimit: 50
+
+Parameters:
+  VersionParam:
+    Type: String
+    Default: v1
+  StageNameParam:
+    Type: String
+    Default: prod
+  CognitoDomainName:
+    Type: String
+    Default: applyboard
+  Repository:
+    Type: String
+    Description: GitHub Repository URL for Amplify hosting
+  Branch:
+    Type: String
+    Description: GitHub Branch
+    Default: main
+  OauthToken:
+    Type: String
+    Description: GitHub OAuth token for Amplify
+    NoEcho: true
+
+Resources:
+  ApplyBoardUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: false
+      UserPoolName: ApplyBoardUsers
+      UsernameAttributes:
+        - email
+      AutoVerifiedAttributes:
+        - email
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+          RequireUppercase: true
+
+  ApplyBoardUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref ApplyBoardUserPool
+      GenerateSecret: false
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: ['code', 'implicit']
+      CallbackURLs:
+        - 'http://localhost:3000'
+        - 'http://localhost:8080'
+        - 'https://localhost'
+        - !Join ['', ['https://', !GetAtt AmplifyBranch.BranchName, '.', !GetAtt AmplifyApp.DefaultDomain]]
+      SupportedIdentityProviders: ['COGNITO']
+      AllowedOAuthScopes: ['phone', 'email', 'openid']
+      ExplicitAuthFlows:
+        - USER_PASSWORD_AUTH
+
+  ApplyBoardDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      Domain: !Join ['-', [!Ref CognitoDomainName, !Ref AWS::StackName]]
+      UserPoolId: !Ref ApplyBoardUserPool
+
+  # Single-table design: PK = owner, SK = application id
+  # GSI StatusByOwner enables efficient filter-by-pipeline-status queries
+  ApplyBoardTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Join ['-', [applyboard, !Ref AWS::StackName]]
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      KeySchema:
+        - AttributeName: cognito-username
+          KeyType: HASH
+        - AttributeName: id
+          KeyType: RANGE
+      AttributeDefinitions:
+        - AttributeName: cognito-username
+          AttributeType: S
+        - AttributeName: id
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+      GlobalSecondaryIndexes:
+        - IndexName: StatusByOwner
+          KeySchema:
+            - AttributeName: cognito-username
+              KeyType: HASH
+            - AttributeName: status
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  ApplyBoardApi:
+    Type: AWS::Serverless::Api
+    MethodSettings:
+      DataTraceEnabled: true
+      MetricsEnabled: true
+      HttpMethod: '*'
+      ResourcePath: !Sub '${VersionParam}/*'
+      LoggingLevel: INFO
+    AccessLogSetting:
+      DestinationArn: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${ApiAccessLogGroup}'
+      Format: '$context.identity.sourceIp $context.authorizer.claims.sub [$context.requestTime] "$context.httpMethod $context.resourcePath $context.protocol" $context.status $context.requestId $context.responseLatency'
+    Properties:
+      Name: ApplyBoardApi
+      StageName: !Ref StageNameParam
+      TracingEnabled: true
+      Cors:
+        AllowOrigin: "'*'"
+        AllowMethods: "'OPTIONS,HEAD,GET,PUT,POST,DELETE'"
+        AllowHeaders: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+      Auth:
+        Authorizers:
+          CognitoAuthorizer:
+            UserPoolArn: !GetAtt ApplyBoardUserPool.Arn
+
+  GetApplicationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/getApplication/
+      Handler: app.handler
+      Tracing: Active
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref ApplyBoardTable
+        - CloudWatchPutMetricPolicy: {}
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref ApplyBoardTable
+          AWS_NODEJS_CONNECTION_REUSE_ENABLED: "1"
+          ENDPOINT_OVERRIDE: ""
+      Events:
+        GetItem:
+          Type: Api
+          Properties:
+            Path: /applications/{id}
+            Method: get
+            RestApiId: !Ref ApplyBoardApi
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  ListApplicationsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/listApplications/
+      Handler: app.handler
+      Tracing: Active
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref ApplyBoardTable
+        - CloudWatchPutMetricPolicy: {}
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref ApplyBoardTable
+          AWS_NODEJS_CONNECTION_REUSE_ENABLED: "1"
+          ENDPOINT_OVERRIDE: ""
+      Events:
+        ListItems:
+          Type: Api
+          Properties:
+            Path: /applications
+            Method: get
+            RestApiId: !Ref ApplyBoardApi
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  CreateApplicationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/createApplication/
+      Handler: app.handler
+      Tracing: Active
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ApplyBoardTable
+        - CloudWatchPutMetricPolicy: {}
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref ApplyBoardTable
+          AWS_NODEJS_CONNECTION_REUSE_ENABLED: "1"
+          ENDPOINT_OVERRIDE: ""
+      Events:
+        CreateItem:
+          Type: Api
+          Properties:
+            Path: /applications
+            Method: post
+            RestApiId: !Ref ApplyBoardApi
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  UpdateApplicationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/updateApplication/
+      Handler: app.handler
+      Tracing: Active
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ApplyBoardTable
+        - CloudWatchPutMetricPolicy: {}
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref ApplyBoardTable
+          AWS_NODEJS_CONNECTION_REUSE_ENABLED: "1"
+          ENDPOINT_OVERRIDE: ""
+      Events:
+        UpdateItem:
+          Type: Api
+          Properties:
+            Path: /applications/{id}
+            Method: put
+            RestApiId: !Ref ApplyBoardApi
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  UpdateStatusFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/updateStatus/
+      Handler: app.handler
+      Tracing: Active
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ApplyBoardTable
+        - CloudWatchPutMetricPolicy: {}
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref ApplyBoardTable
+          AWS_NODEJS_CONNECTION_REUSE_ENABLED: "1"
+          ENDPOINT_OVERRIDE: ""
+      Events:
+        UpdateStatus:
+          Type: Api
+          Properties:
+            Path: /applications/{id}/status
+            Method: post
+            RestApiId: !Ref ApplyBoardApi
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  DeleteApplicationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/deleteApplication/
+      Handler: app.handler
+      Tracing: Active
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ApplyBoardTable
+        - CloudWatchPutMetricPolicy: {}
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref ApplyBoardTable
+          AWS_NODEJS_CONNECTION_REUSE_ENABLED: "1"
+          ENDPOINT_OVERRIDE: ""
+      Events:
+        DeleteItem:
+          Type: Api
+          Properties:
+            Path: /applications/{id}
+            Method: delete
+            RestApiId: !Ref ApplyBoardApi
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  ApiGatewayPushToCloudWatchRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Push API Gateway logs to CloudWatch
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - apigateway.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonAPIGatewayPushToCloudWatchLogs"
+
+  ApiAccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/apigateway/AccessLog-${ApplyBoardApi}
+      RetentionInDays: 30
+
+  AmplifyRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - amplify.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      Policies:
+        - PolicyName: Amplify
+          PolicyDocument:
+            Version: 2012-10-17
+            Statement:
+              - Effect: Allow
+                Action: "amplify:*"
+                Resource: "*"
+
+  AmplifyApp:
+    Type: AWS::Amplify::App
+    Properties:
+      Name: ApplyBoard
+      Repository: !Ref Repository
+      Description: ApplyBoard job application tracker
+      OauthToken: !Ref OauthToken
+      BuildSpec: |-
+        version: 0.1
+        frontend:
+          phases:
+            build:
+              commands:
+                - cd www
+                - npm install
+                - npm run build
+          artifacts:
+            baseDirectory: www/build/
+            files:
+              - '**/*'
+      Tags:
+        - Key: Name
+          Value: ApplyBoard
+      IAMServiceRole: !GetAtt AmplifyRole.Arn
+
+  AmplifyBranch:
+    Type: AWS::Amplify::Branch
+    Properties:
+      BranchName: !Ref Branch
+      AppId: !GetAtt AmplifyApp.AppId
+      Description: ApplyBoard Amplify branch
+      EnableAutoBuild: true
+      Tags:
+        - Key: Name
+          Value: applyboard-amplify
+        - Key: Branch
+          Value: !Ref Branch
+
+Outputs:
+  ApiEndpoint:
+    Description: API Gateway endpoint URL
+    Value: !Sub "https://${ApplyBoardApi}.execute-api.${AWS::Region}.amazonaws.com/${StageNameParam}"
+  CognitoUserPoolId:
+    Description: Cognito User Pool ID
+    Value: !Ref ApplyBoardUserPool
+  CognitoClientId:
+    Description: Cognito User Pool Client ID
+    Value: !Ref ApplyBoardUserPoolClient
+  CognitoHostedDomain:
+    Description: Cognito Hosted UI domain
+    Value: !Join ['', [!Ref CognitoDomainName, '-', !Ref AWS::StackName, '.auth.', !Ref AWS::Region, '.amazoncognito.com']]
+  AmplifyURL:
+    Description: Amplify hosted frontend URL
+    Value: !Join ['', ['https://', !GetAtt AmplifyBranch.BranchName, '.', !GetAtt AmplifyApp.DefaultDomain]]
+  DynamoTableName:
+    Description: DynamoDB table name
+    Value: !Ref ApplyBoardTable

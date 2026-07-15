@@ -1,0 +1,34 @@
+.App {
+  text-align: left;
+  margin-top: 20px;
+  color: #f4f6f7;
+}
+
+.board-hero {
+  background: linear-gradient(145deg, #17303f 0%, #244a5c 55%, #1b3948 100%);
+  border-radius: 8px;
+}
+
+.eyebrow {
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  font-size: 0.75rem;
+  color: #9ec9c0;
+  margin-bottom: 0.4rem;
+}
+
+.stack {
+  font-size: 0.85rem;
+  color: #b7c6cf;
+}
+
+.btn-primary {
+  background-color: #2f6f63;
+  border-color: #2f6f63;
+  color: #ffffff;
+}
+
+.btn-primary:hover {
+  background-color: #275b52;
+  border-color: #275b52;
+}

@@ -80,20 +80,3 @@ cd www && npm install && npm start
 
 Open http://localhost:8080 and log in via Cognito.
 
-## Interview talking points
-
-1. Why single-table design with owner PK + application SK.
-2. Why a GSI on `(owner, status)` beats a scan/filter for pipeline boards.
-3. Cognito JWT → API Gateway authorizer → Lambda trust boundary.
-4. Conditional writes (`attribute_exists` / `attribute_not_exists`) for safe updates.
-5. On-demand billing + SSE for a spare demo that still looks production-shaped.
-
-## Resume bullets
-
-- Built ApplyBoard, a Cognito-authenticated serverless app tracker on API Gateway, Lambda, and DynamoDB with a StatusByOwner GSI for pipeline-filtered queries without table scans.
-- Modeled job applications as owner-partitioned items (company, role, status, priority) and exposed CRUD + status-transition REST APIs as separate Lambda handlers with X-Ray tracing and embedded metrics.
-- Deployed the stack with AWS SAM (on-demand DynamoDB, SSE, usage-plan throttles) and a React UI on Amplify so authenticated users can create, filter, advance, and delete applications end-to-end.
-
-## License
-
-MIT © Gitika Rath

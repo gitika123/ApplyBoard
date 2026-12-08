@@ -78,5 +78,5 @@ Copy stack outputs into `www/src/config.js`, then:
 cd www && npm install && npm start
 ```
 
-Open http://localhost:8080 and log in via Cognito.
+Open http://localhost:8080 and log in via Cognito
 
